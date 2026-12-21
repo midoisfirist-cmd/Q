@@ -1,75 +1,86 @@
 name: Build APK
 
 on:
-push:
-branches:
-- main
-- master
-workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
-build:
-runs-on: ubuntu-latest
+  build:
+    runs-on: ubuntu-latest
 
-steps:
-  - name: Checkout repository
-    uses: actions/checkout@v4
-  - name: Set up Java 17
-    uses: actions/setup-java@v4
-    with:
-      distribution: temurin
-      java-version: '17'
-  - name: Set up Gradle
-    uses: gradle/actions/setup-gradle@v4
-    with:
-      gradle-version: '8.7'
-  - name: Check ZIP file
-    run: |
-      set -e
-      if [ ! -f ios-launcher.zip ]; then
-        echo "ERROR: ios-launcher.zip not found in repository root"
-        exit 1
-      fi
-      unzip -t ios-launcher.zip
-  - name: Extract project
-    run: |
-      set -e
-      mkdir -p extracted
-      unzip -q ios-launcher.zip -d extracted
-      echo "ZIP extracted successfully"
-  - name: Locate Gradle project
-    run: |
-      set -e
-      SETTINGS=$(find extracted -type f \( -name "settings.gradle" -o -name "settings.gradle.kts" \) -print -quit)
-      if [ -z "$SETTINGS" ]; then
-        echo "ERROR: No Gradle settings file found inside ZIP"
-        find extracted -maxdepth 4 -type f
-        exit 1
-      fi
-      PROJECT_DIR=$(dirname "$SETTINGS")
-      if [ ! -f "$PROJECT_DIR/app/build.gradle" ] && [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
-        echo "ERROR: App Gradle file not found"
-        exit 1
-      fi
-      echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-      echo "Project directory: $PROJECT_DIR"
-  - name: Build Debug APK
-    run: |
-      gradle -p "$PROJECT_DIR" assembleDebug --no-daemon
-  - name: Find APK
-    run: |
-      set -e
-      mkdir -p artifacts
-      find "$PROJECT_DIR" -type f -name "*.apk" -path "*/outputs/apk/debug/*" -exec cp {} artifacts/ \;
-      if [ -z "$(find artifacts -name '*.apk' -print -quit)" ]; then
-        echo "ERROR: APK was not generated"
-        exit 1
-      fi
-      ls -lh artifacts/
-  - name: Upload APK
-    uses: actions/upload-artifact@v4
-    with:
-      name: iOS-Launcher-APK
-      path: artifacts/*.apk
-      if-no-files-found: error
-      retention-days: 14
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Verify and extract ZIP
+        run: |
+          if [ ! -f ios-launcher.zip ]; then
+            echo "ERROR: ios-launcher.zip not found in repository root"
+            exit 1
+          fi
+          unzip -t ios-launcher.zip
+          mkdir -p extracted
+          unzip -q ios-launcher.zip -d extracted
+          echo "ZIP extracted successfully"
+
+      - name: Locate Gradle project
+        id: locate
+        run: |
+          SETTINGS=$(find extracted -type f \
+            \( -name "settings.gradle" -o -name "settings.gradle.kts" \) \
+            -not -path "*/__MACOSX/*" \
+            -print -quit)
+          if [ -z "$SETTINGS" ]; then
+            echo "ERROR: No Gradle settings file found inside ZIP"
+            find extracted -maxdepth 4 -type f
+            exit 1
+          fi
+          PROJECT_DIR=$(dirname "$SETTINGS")
+          if [ ! -f "$PROJECT_DIR/app/build.gradle" ] && [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
+            echo "ERROR: App Gradle file not found in $PROJECT_DIR/app/"
+            exit 1
+          fi
+          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+          echo "Project directory: $PROJECT_DIR"
+
+      - name: Build Debug APK
+        env:
+          PROJECT_DIR: ${{ steps.locate.outputs.project_dir }}
+        run: gradle -p "$PROJECT_DIR" assembleDebug --no-daemon
+
+      - name: Collect APK
+        env:
+          PROJECT_DIR: ${{ steps.locate.outputs.project_dir }}
+        run: |
+          mkdir -p artifacts
+          find "$PROJECT_DIR" -type f -name "*.apk" -path "*/outputs/apk/debug/*" -exec cp {} artifacts/ \;
+          if [ -z "$(find artifacts -name '*.apk' -print -quit)" ]; then
+            echo "ERROR: APK was not generated"
+            exit 1
+          fi
+          ls -lh artifacts/
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: iOS-Launcher-APK
+          path: artifacts/*.apk
+          if-no-files-found: error
+          retention-days: 14

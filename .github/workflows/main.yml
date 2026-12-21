@@ -60,6 +60,78 @@ jobs:
           echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
           echo "Project directory: $PROJECT_DIR"
 
+      - name: Patch IconFactory.kt (Double -> Float)
+        env:
+          PROJECT_DIR: ${{ steps.locate.outputs.project_dir }}
+        run: |
+          python3 - <<'PY'
+          import os, pathlib
+
+          p = pathlib.Path(os.environ["PROJECT_DIR"]) / "app/src/main/java/com/pulse/launcher/data/IconFactory.kt"
+          lines = p.read_text(encoding="utf-8").splitlines(keepends=True)
+
+          print("=== IconFactory.kt BEFORE (lines 20-35) ===")
+          for i in range(max(0, 19), min(len(lines), 35)):
+              print(f"{i+1:3d}: {lines[i].rstrip(chr(10)).rstrip(chr(13))}")
+
+          idx = 26  # line 27 (0-based)
+          if idx >= len(lines):
+              raise SystemExit(f"ERROR: IconFactory.kt has only {len(lines)} lines")
+
+          line = lines[idx]
+          nl = "\r\n" if line.endswith("\r\n") else ("\n" if line.endswith("\n") else "")
+          body = line[:-len(nl)] if nl else line
+
+          def wrap_expr(s, col_1based):
+              start = col_1based - 1
+              if start < 0 or start >= len(s):
+                  return s
+              depth_p = depth_b = depth_c = 0
+              i = start
+              while i < len(s):
+                  ch = s[i]
+                  if ch == "(":
+                      depth_p += 1
+                  elif ch == "[":
+                      depth_b += 1
+                  elif ch == "{":
+                      depth_c += 1
+                  elif ch == ")":
+                      if depth_p == 0:
+                          break
+                      depth_p -= 1
+                  elif ch == "]":
+                      if depth_b == 0:
+                          break
+                      depth_b -= 1
+                  elif ch == "}":
+                      if depth_c == 0:
+                          break
+                      depth_c -= 1
+                  elif depth_p == depth_b == depth_c == 0:
+                      if ch in ",;":
+                          break
+                      if ch == "/" and i + 1 < len(s) and s[i + 1] == "/":
+                          break
+                  i += 1
+              end = i
+              while end > start and s[end - 1].isspace():
+                  end -= 1
+              expr = s[start:end]
+              if not expr or expr.endswith(".toFloat()"):
+                  return s
+              return s[:start] + f"({expr}).toFloat()" + s[end:]
+
+          for col in (57, 54, 37, 34):
+              body = wrap_expr(body, col)
+
+          lines[idx] = body + nl
+          p.write_text("".join(lines), encoding="utf-8")
+
+          print("=== Line 27 AFTER ===")
+          print(f" 27: {body}")
+          PY
+
       - name: Build Debug APK
         env:
           PROJECT_DIR: ${{ steps.locate.outputs.project_dir }}
@@ -84,3 +156,4 @@ jobs:
           path: artifacts/*.apk
           if-no-files-found: error
           retention-days: 14
+

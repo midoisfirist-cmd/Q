@@ -24,58 +24,103 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
-
       - name: Verify and extract ZIP
+        shell: bash
         run: |
           if [ ! -f ios-launcher.zip ]; then
             echo "ERROR: ios-launcher.zip not found in repository root"
             exit 1
           fi
+
           unzip -t ios-launcher.zip
+
           rm -rf extracted
           mkdir -p extracted
+
           unzip -q ios-launcher.zip -d extracted
+
           echo "ZIP extracted successfully"
 
       - name: Locate Gradle project
         id: locate
+        shell: bash
         run: |
           SETTINGS=$(find extracted -type f \
             \( -name "settings.gradle" -o -name "settings.gradle.kts" \) \
             -not -path "*/__MACOSX/*" \
             -print -quit)
+
           if [ -z "$SETTINGS" ]; then
             echo "ERROR: No Gradle settings file found inside ZIP"
             find extracted -maxdepth 4 -type f
             exit 1
           fi
+
           PROJECT_DIR=$(dirname "$SETTINGS")
+
           if [ ! -f "$PROJECT_DIR/app/build.gradle" ] && [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
             echo "ERROR: App Gradle file not found in $PROJECT_DIR/app/"
             exit 1
           fi
+
           echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
           echo "Project directory: $PROJECT_DIR"
 
+      - name: Set up Gradle and cache dependencies
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '8.7'
+          cache-provider: basic
+
       - name: Build Debug APK
+        shell: bash
         env:
           PROJECT_DIR: ${{ steps.locate.outputs.project_dir }}
-        run: gradle -p "$PROJECT_DIR" assembleDebug --no-daemon
+        run: |
+          set -o pipefail
+
+          for attempt in 1 2 3; do
+            echo "Build attempt $attempt of 3"
+
+            if gradle -p "$PROJECT_DIR" assembleDebug --no-daemon --max-workers=2 2>&1 | tee "$RUNNER_TEMP/gradle-build.log"; then
+              echo "Build completed successfully"
+              exit 0
+            else
+              build_status=$?
+            fi
+
+            if ! grep -Eqi '429|Too Many Requests' "$RUNNER_TEMP/gradle-build.log"; then
+              echo "Build failed for a reason other than HTTP 429"
+              exit "$build_status"
+            fi
+
+            if [ "$attempt" -lt 3 ]; then
+              echo "Maven Central rate limit detected."
+              echo "Waiting before retry..."
+              sleep $((attempt * 30))
+            fi
+          done
+
+          echo "ERROR: Build failed after 3 attempts due to dependency download errors."
+          exit 1
 
       - name: Collect APK
+        shell: bash
         env:
           PROJECT_DIR: ${{ steps.locate.outputs.project_dir }}
         run: |
           mkdir -p artifacts
-          find "$PROJECT_DIR" -type f -name "*.apk" -path "*/outputs/apk/debug/*" -exec cp {} artifacts/ \;
+
+          find "$PROJECT_DIR" -type f \
+            -name "*.apk" \
+            -path "*/outputs/apk/debug/*" \
+            -exec cp {} artifacts/ \;
+
           if [ -z "$(find artifacts -name '*.apk' -print -quit)" ]; then
             echo "ERROR: APK was not generated"
             exit 1
           fi
+
           ls -lh artifacts/
 
       - name: Upload APK

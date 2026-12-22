@@ -96,25 +96,26 @@ jobs:
           PROJECT_DIR: ${{ steps.locate.outputs.project_dir }}
         run: |
           set -o pipefail
-          for attempt in 1 2 3; do
-            echo "Build attempt $attempt of 3"
+          for attempt in 1 2 3 4 5; do
+            echo "Build attempt $attempt of 5"
             if gradle -p "$PROJECT_DIR" assembleDebug --no-daemon --max-workers=2 2>&1 | tee "$RUNNER_TEMP/gradle-build.log"; then
               echo "Build completed successfully"
               exit 0
             else
               build_status=$?
             fi
-            if ! grep -Eqi '429|Too Many Requests' "$RUNNER_TEMP/gradle-build.log"; then
-              echo "Build failed for a reason other than HTTP 429"
+            if ! grep -Eqi '429|Too Many Requests|502|503|504|Could not (GET|download|resolve)|Connection reset|timed out|UnknownHostException' "$RUNNER_TEMP/gradle-build.log"; then
+              echo "Build failed for a reason other than a dependency download error"
               exit "$build_status"
             fi
-            if [ "$attempt" -lt 3 ]; then
-              echo "Maven Central rate limit detected."
-              echo "Waiting before retry..."
-              sleep $((attempt * 30))
+            if [ "$attempt" -lt 5 ]; then
+              wait_seconds=$((60 * (2 ** (attempt - 1))))
+              echo "Dependency download error detected."
+              echo "Waiting ${wait_seconds}s before retry..."
+              sleep "$wait_seconds"
             fi
           done
-          echo "ERROR: Build failed after 3 attempts due to dependency download errors."
+          echo "ERROR: Build failed after 5 attempts due to dependency download errors."
           exit 1
 
       - name: Collect APK
